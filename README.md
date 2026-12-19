@@ -62,7 +62,15 @@ npm run dev -- migrate ./my-app --file utils/currency.js
 npm run dev -- migrate ./my-app --concurrency 3 --retries 3
 ```
 
-### 4. Migrate and open a GitHub Pull Request
+### 4. Migrate a real-world repo with a custom test runner (`--test-cmd`)
+
+Automatically injects a `tsx` loader into `NODE_OPTIONS` so existing runners like Mocha can `require()` newly migrated `.ts` files alongside untouched `.js` files (including explicit `.js` imports and `package.json` `"exports"` entries), and links `node_modules` into each isolated worker worktree.
+
+```bash
+npm run dev -- migrate ./my-app --concurrency 4 --test-cmd "npm test"
+```
+
+### 5. Migrate and open a GitHub Pull Request
 
 Requires either the `gh` CLI (authenticated) or `GITHUB_TOKEN` in the environment with a GitHub `origin` remote. Otherwise, `MIGRATION_REPORT.md` is still committed to `ts-migration` and ready to use as a PR description.
 
@@ -76,7 +84,34 @@ npm run dev -- migrate ./my-app --concurrency 3 --pr
 node ./dist/index.js scan ./fixtures/legacy-shop
 ```
 
-## Verified Benchmark (`fixtures/legacy-shop`)
+## Verified Benchmarks
+
+### Real-World OSS: [`expressjs/body-parser`](https://github.com/expressjs/body-parser) (v2.4.0)
+
+Live run of `npm run dev -- migrate ./.sandbox/oss-benchmark --concurrency 4 --test-cmd "npm test"`:
+
+| Metric | Result |
+| --- | --- |
+| Waves | 3 (`test/` excluded automatically) |
+| Source Files | 7 |
+| Files Migrated | **7 / 7** |
+| Pass Rate | **100.0%** (every file passed on Attempt 1, 0 retries) |
+| Total Attempts | 7 |
+| Sequential Work Time | 1082.07s |
+| Actual Wall-Clock Time | **571.18s** (**47.2% faster** / 510.89s saved via 4-way parallelism) |
+| Verification | `tsc --noEmit` + **298/298 Mocha tests passing** (4 pending, `--check-leaks`) |
+
+| Wave | File | Result | Attempts | Duration |
+| --- | --- | --- | --- | --- |
+| 1 | `lib/read.js` -> `lib/read.ts` | PASS | 1 | 257.02s |
+| 1 | `lib/utils.js` -> `lib/utils.ts` | PASS | 1 | 114.64s |
+| 2 | `lib/types/json.js` -> `lib/types/json.ts` | PASS | 1 | 168.61s |
+| 2 | `lib/types/raw.js` -> `lib/types/raw.ts` | PASS | 1 | 136.96s |
+| 2 | `lib/types/text.js` -> `lib/types/text.ts` | PASS | 1 | 113.84s |
+| 2 | `lib/types/urlencoded.js` -> `lib/types/urlencoded.ts` | PASS | 1 | 154.59s |
+| 3 | `index.js` -> `index.ts` | PASS | 1 | 136.40s |
+
+### Built-In Fixture: `fixtures/legacy-shop`
 
 Real end-to-end run of `npm run dev -- migrate ./.sandbox/legacy-shop-full --concurrency 2`:
 

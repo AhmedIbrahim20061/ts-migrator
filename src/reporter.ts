@@ -29,7 +29,7 @@ export interface MigrationSummary {
 }
 
 export interface ExportedApiItem {
-  kind: "function" | "interface" | "type" | "class";
+  kind: "function" | "interface" | "type" | "class" | "export-assignment";
   name: string;
   signature: string;
 }
@@ -253,6 +253,23 @@ export function extractModuleApis(targetPath: string, relativeTsFiles: string[])
             signature: `${asyncPrefix}const ${name} = (${params})${ret} => ...`,
           });
         }
+      }
+    }
+
+    for (const ea of sourceFile.getExportAssignments()) {
+      const exprText = collapseWhitespace(ea.getExpression().getText());
+      if (ea.isExportEquals()) {
+        items.push({
+          kind: "export-assignment",
+          name: exprText,
+          signature: `= ${exprText}`,
+        });
+      } else {
+        items.push({
+          kind: "export-assignment",
+          name: "default",
+          signature: `default ${exprText}`,
+        });
       }
     }
 
