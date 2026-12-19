@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { Command } from "commander";
 import { migrateFile } from "./migrator";
 import { migrateProject } from "./orchestrator";
@@ -55,7 +56,12 @@ program
   .option("-f, --file <relativeFile>", "Relative path to a single .js/.jsx file to migrate")
   .option("-c, --concurrency <n>", "Max parallel workers per wave", "3")
   .option("-r, --retries <n>", "Max self-healing retries per file", "3")
-  .action(async (targetPath: string, options: { file?: string; concurrency: string; retries: string }) => {
+  .option("--pr", "Push branch and open a GitHub Pull Request using MIGRATION_REPORT.md", false)
+  .action(
+    async (
+      targetPath: string,
+      options: { file?: string; concurrency: string; retries: string; pr?: boolean },
+    ) => {
     try {
       const concurrency = Number.parseInt(options.concurrency, 10);
       const maxRetries = Number.parseInt(options.retries, 10);
@@ -83,7 +89,11 @@ program
         return;
       }
 
-      const report = await migrateProject(targetPath, { concurrency, maxRetries });
+      const report = await migrateProject(targetPath, {
+        concurrency,
+        maxRetries,
+        createPr: Boolean(options.pr),
+      });
       if (report.failedFiles > 0) {
         process.exitCode = 1;
       }

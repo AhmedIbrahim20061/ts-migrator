@@ -2,23 +2,22 @@ import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { ensureGradualTsConfig, migrateFile } from "./migrator";
+import {
+  createPullRequest,
+  type FileMigrationResult,
+  generateMigrationReport,
+  type MigrationSummary,
+} from "./reporter";
 import { scanProject } from "./scanner";
 import { verifyProject } from "./verifier";
 
 export interface MigrateProjectOptions {
   concurrency?: number;
   maxRetries?: number;
+  createPr?: boolean;
 }
 
-export interface FileMigrationMetric {
-  wave: number;
-  sourceFile: string;
-  targetFile: string;
-  success: boolean;
-  attempts: number;
-  durationMs: number;
-  lastError?: string;
-}
+export type FileMigrationMetric = FileMigrationResult;
 
 export interface ProjectMigrationReport {
   targetPath: string;
@@ -32,6 +31,8 @@ export interface ProjectMigrationReport {
   totalDurationMs: number;
   circularDependencies: string[];
   fileMetrics: FileMigrationMetric[];
+  reportPath?: string;
+  prUrl?: string;
 }
 
 interface GitResult {
@@ -454,6 +455,45 @@ export async function migrateProject(
   const failedFiles = scan.totalFiles - migratedFiles;
   const totalAttempts = fileMetrics.reduce((sum, m) => sum + m.attempts, 0);
   const passRate = scan.totalFiles > 0 ? (migratedFiles / scan.totalFiles) * 100 : 100;
+  const totalDurationMs = Date.now() - runStart;
+  const sequentialDurationMs = fileMetrics.reduce((sum, m) => sum + m.durationMs, 0);
+  const timeSavedMs = Math.max(0, sequentialDurationMs - totalDurationMs);
+
+  const summary: MigrationSummary = {
+    branch: MIGRATION_BRANCH,
+    totalWaves: scan.waves.length,
+    totalFiles: scan.totalFiles,
+    migratedFiles,
+    failedFiles,
+    passRate,
+    totalAttempts,
+    sequentialDurationMs,
+    wallClockDurationMs: totalDurationMs,
+    timeSavedMs,
+    circularDependencies: scan.circularDependencies,
+  };
+
+  const reportPath = generateMigrationReport(absTarget, scan, fileMetrics, summary);
+  console.log(`[Orchestrator] Generated migration report: ${reportPath}`);
+
+  const reportStatus = await gitExec(absTarget, ["status", "--porcelain", "MIGRATION_REPORT.md"]);
+  if (reportStatus.stdout.trim().length > 0) {
+    const addReportRes = await gitExec(absTarget, ["add", "MIGRATION_REPORT.md"]);
+    if (!addReportRes.error && addReportRes.status === 0) {
+      await gitExec(absTarget, [
+        ...authorPrefix,
+        "commit",
+        "-m",
+        "docs: add automated TypeScript migration report",
+      ]);
+    }
+  }
+
+  let prUrl: string | undefined;
+  if (options.createPr) {
+    const prResult = await createPullRequest(absTarget, reportPath, MIGRATION_BRANCH);
+    prUrl = prResult.url;
+  }
 
   const report: ProjectMigrationReport = {
     targetPath: absTarget,
@@ -464,9 +504,11 @@ export async function migrateProject(
     failedFiles,
     passRate,
     totalAttempts,
-    totalDurationMs: Date.now() - runStart,
+    totalDurationMs,
     circularDependencies: scan.circularDependencies,
     fileMetrics,
+    reportPath,
+    prUrl,
   };
 
   printFinalReport(report);
