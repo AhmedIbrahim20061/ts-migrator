@@ -1,3 +1,5 @@
+[![CI](https://github.com/AhmedIbrahim20061/ts-migrator/actions/workflows/ci.yml/badge.svg)](https://github.com/AhmedIbrahim20061/ts-migrator/actions/workflows/ci.yml)
+
 # ts-migrator
 
 An autonomous, wave-based JavaScript-to-TypeScript migration CLI that converts legacy CommonJS and ESM repositories into strict TypeScript—safely, in parallel, and with automated verification and documentation.
