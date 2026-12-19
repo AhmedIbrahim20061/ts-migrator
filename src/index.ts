@@ -56,11 +56,12 @@ program
   .option("-f, --file <relativeFile>", "Relative path to a single .js/.jsx file to migrate")
   .option("-c, --concurrency <n>", "Max parallel workers per wave", "3")
   .option("-r, --retries <n>", "Max self-healing retries per file", "3")
+  .option("--test-cmd <command>", "Custom shell command to run the target project's test suite")
   .option("--pr", "Push branch and open a GitHub Pull Request using MIGRATION_REPORT.md", false)
   .action(
     async (
       targetPath: string,
-      options: { file?: string; concurrency: string; retries: string; pr?: boolean },
+      options: { file?: string; concurrency: string; retries: string; testCmd?: string; pr?: boolean },
     ) => {
     try {
       const concurrency = Number.parseInt(options.concurrency, 10);
@@ -74,7 +75,7 @@ program
       }
 
       if (options.file) {
-        const result = await migrateFile(targetPath, options.file, maxRetries);
+        const result = await migrateFile(targetPath, options.file, maxRetries, options.testCmd);
         console.log("");
         console.log("Migration Summary:");
         console.log(`  Target File: ${result.targetFile}`);
@@ -93,6 +94,7 @@ program
         concurrency,
         maxRetries,
         createPr: Boolean(options.pr),
+        testCmd: options.testCmd,
       });
       if (report.failedFiles > 0) {
         process.exitCode = 1;

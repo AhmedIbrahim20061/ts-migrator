@@ -11,7 +11,7 @@ export interface ScanResult {
   circularDependencies: string[];
 }
 
-const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", "__tests__"]);
+const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", "__tests__", "test", "tests"]);
 
 function isTestFile(fileName: string): boolean {
   const lower = fileName.toLowerCase();

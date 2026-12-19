@@ -269,7 +269,7 @@ function buildInitialPrompt(relSource: string, relTarget: string): string {
     `1. Create "${relTarget}" with strict TypeScript types on all parameters, return types, and exports.`,
     `2. Delete the original "${relSource}" file after creating "${relTarget}".`,
     "3. Do NOT use `any`, `@ts-ignore`, or `@ts-expect-error`.",
-    "4. Preserve exact runtime exports and behavior using standard named exports (`export function ...` / `export const ...`) so untouched CommonJS `.js` callers using `require(...)` continue working identically under `tsx`.",
+    "4. Preserve exact runtime exports and behavior so untouched CommonJS `.js` callers using `require(...)` continue working identically under `tsx`. When a CommonJS file uses default assignment (`module.exports = fn` or `exports = module.exports = fn`), preserve exact CommonJS `require()` compatibility (e.g., use `export = fn`, attaching any properties directly onto `fn` before `export = fn`) so callers receive `fn` directly instead of `{ default: fn }`. When it exports an object of named properties (`module.exports = { a, b }`), use standard named exports (`export function ...` / `export const ...`).",
     "5. Do NOT modify, create, or delete any other files (do not touch `test.js`, `tsconfig.json`, or any other `.js` files). Any unauthorized change will be automatically reverted.",
     "6. Do not run extra setup commands; simply write the converted file and delete the original.",
   ].join("\n");
@@ -285,7 +285,7 @@ function buildRetryPrompt(relSource: string, relTarget: string, errorDetails: st
     "Requirements:",
     `1. Fix ONLY "${relTarget}" (and ensure "${relSource}" is deleted; if the guardrail reverted the working tree, recreate "${relTarget}" from "${relSource}" and delete "${relSource}").`,
     "2. Keep strict TypeScript types with NO `any`, `@ts-ignore`, or `@ts-expect-error`.",
-    "3. Preserve exact runtime exports and behavior for CommonJS callers.",
+    "3. Preserve exact runtime exports and behavior for CommonJS callers. When a file originally used `module.exports = fn` (or `exports = module.exports = fn`), use `export = fn` (attaching any properties directly onto `fn`) so `require(...)` returns `fn` directly instead of `{ default: fn }`. When it exported `{ a, b }`, use named exports.",
     "4. Do NOT modify, create, or delete `test.js`, `tsconfig.json`, or any other files — any unauthorized file changes will be automatically reverted by the guardrail.",
   ].join("\n");
 }
@@ -294,6 +294,7 @@ export async function migrateFile(
   targetPath: string,
   relativeFile: string,
   maxRetries = 3,
+  testCmd?: string,
 ): Promise<MigrationResult> {
   const absTarget = path.resolve(targetPath);
   const relSource = relativeFile.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -320,6 +321,7 @@ export async function migrateFile(
   console.log(`${prefix} Using agy binary: ${agyBin}`);
   console.log(`${prefix} Flags: ${AGY_HEADLESS_FLAGS.join(" ")} -p <prompt>`);
   console.log(`${prefix} Diff guardrail: ${isGitRepo ? "enabled" : "disabled (not a git repo root)"}`);
+  console.log(`${prefix} Test command: ${testCmd?.trim() ? testCmd.trim() : "(auto: test.js)"}`);
 
   const totalAttempts = maxRetries + 1;
   let lastError: string | undefined;
@@ -372,7 +374,7 @@ export async function migrateFile(
     }
 
     console.log(`${prefix} [Attempt ${attempt}/${totalAttempts}] Running verification (tsc + tests)...`);
-    const verification = await verifyProject(absTarget);
+    const verification = await verifyProject(absTarget, testCmd);
 
     if (verification.passed) {
       console.log(`${prefix} [Attempt ${attempt}/${totalAttempts}] Verification PASSED (tsc + tests).`);

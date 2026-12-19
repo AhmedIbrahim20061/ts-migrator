@@ -15,6 +15,7 @@ export interface MigrateProjectOptions {
   concurrency?: number;
   maxRetries?: number;
   createPr?: boolean;
+  testCmd?: string;
 }
 
 export type FileMigrationMetric = FileMigrationResult;
@@ -310,6 +311,16 @@ export async function migrateProject(
           throw new Error(formatGitError(wtRes, `failed to create worktree for ${file}`));
         }
 
+        const targetNodeModules = path.join(absTarget, "node_modules");
+        const worktreeNodeModules = path.join(worktreePath, "node_modules");
+        if (fs.existsSync(targetNodeModules) && !fs.existsSync(worktreeNodeModules)) {
+          fs.symlinkSync(
+            targetNodeModules,
+            worktreeNodeModules,
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        }
+
         workers.push({
           wave: waveNum,
           file,
@@ -326,7 +337,7 @@ export async function migrateProject(
           const fileStart = Date.now();
           let result;
           try {
-            result = await migrateFile(w.worktreePath, w.file, maxRetries);
+            result = await migrateFile(w.worktreePath, w.file, maxRetries, options.testCmd);
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             return {
@@ -423,6 +434,19 @@ export async function migrateProject(
       } finally {
         // Always clean up all wave worktrees and temporary branches
         for (const w of workers) {
+          const worktreeNodeModules = path.join(w.worktreePath, "node_modules");
+          try {
+            if (fs.lstatSync(worktreeNodeModules).isSymbolicLink()) {
+              try {
+                fs.unlinkSync(worktreeNodeModules);
+              } catch {
+                fs.rmdirSync(worktreeNodeModules);
+              }
+            }
+          } catch {
+            // node_modules link not present
+          }
+
           const removeRes = await gitExec(absTarget, ["worktree", "remove", "--force", w.worktreePath]);
           if (removeRes.status !== 0) {
             fs.rmSync(w.worktreePath, { recursive: true, force: true });
@@ -434,7 +458,7 @@ export async function migrateProject(
 
       // Wave-level verification on the merged target repo
       console.log(`[Wave ${waveNum}] Running post-merge verification (tsc + tests)...`);
-      const waveCheck = await verifyProject(absTarget);
+      const waveCheck = await verifyProject(absTarget, options.testCmd);
       if (waveCheck.passed) {
         console.log(`[Wave ${waveNum}] Post-merge verification: PASSED.`);
       } else {
