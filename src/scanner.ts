@@ -11,7 +11,19 @@ export interface ScanResult {
   circularDependencies: string[];
 }
 
-const IGNORED_DIRS = new Set(["node_modules", "dist", ".git"]);
+const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", "__tests__"]);
+
+function isTestFile(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower === "test.js" ||
+    lower === "test.jsx" ||
+    lower.endsWith(".test.js") ||
+    lower.endsWith(".test.jsx") ||
+    lower.endsWith(".spec.js") ||
+    lower.endsWith(".spec.jsx")
+  );
+}
 
 function toPosixRelative(rootDir: string, absPath: string): string {
   return path.relative(rootDir, absPath).split(path.sep).join("/");
@@ -29,7 +41,7 @@ function collectJsFiles(dir: string): string[] {
       }
     } else if (entry.isFile()) {
       const lower = entry.name.toLowerCase();
-      if (lower.endsWith(".js") || lower.endsWith(".jsx")) {
+      if ((lower.endsWith(".js") || lower.endsWith(".jsx")) && !isTestFile(entry.name)) {
         results.push(fullPath);
       }
     }

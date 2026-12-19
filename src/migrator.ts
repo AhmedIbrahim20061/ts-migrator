@@ -1,4 +1,4 @@
-import { spawnSync } from "child_process";
+import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { verifyProject } from "./verifier";
@@ -10,7 +10,21 @@ export interface MigrationResult {
   lastError?: string;
 }
 
+interface SpawnOutput {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+interface GuardrailCheckResult {
+  ok: boolean;
+  violations: string[];
+  details?: string;
+}
+
 export const AGY_HEADLESS_FLAGS = [
+  "--sandbox",
   "--mode",
   "auto",
   "--dangerously-skip-permissions",
@@ -20,6 +34,43 @@ export const AGY_HEADLESS_FLAGS = [
   "--print-timeout",
   "5m",
 ] as const;
+
+function spawnAsync(command: string, args: readonly string[], cwd: string): Promise<SpawnOutput> {
+  return new Promise((resolve) => {
+    const child = spawn(command, [...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdout += chunk.toString();
+    });
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += chunk.toString();
+    });
+
+    child.on("error", (error: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve({ status: null, stdout, stderr, error });
+    });
+
+    child.on("close", (status: number | null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
 
 export function resolveAgyBinary(): string {
   if (process.platform === "win32") {
@@ -86,10 +137,10 @@ function getInstalledTsMajorVersion(): number {
   }
 }
 
-function ensureGradualTsConfig(absTarget: string): void {
+export function ensureGradualTsConfig(absTarget: string): boolean {
   const tsconfigPath = path.join(absTarget, "tsconfig.json");
   if (fs.existsSync(tsconfigPath)) {
-    return;
+    return false;
   }
 
   const tsMajor = getInstalledTsMajorVersion();
@@ -116,6 +167,99 @@ function ensureGradualTsConfig(absTarget: string): void {
   };
 
   fs.writeFileSync(tsconfigPath, `${JSON.stringify(config, null, 2)}\n`, "utf-8");
+  return true;
+}
+
+function normalizeGitPath(raw: string): string {
+  let cleaned = raw.trim();
+  if (cleaned.startsWith("\"") && cleaned.endsWith("\"") && cleaned.length >= 2) {
+    cleaned = cleaned.slice(1, -1).replace(/\\"/g, "\"").replace(/\\\\/g, "\\");
+  }
+  return cleaned.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function isAllowedStatusEntry(
+  statusCode: string,
+  rawPathPart: string,
+  relSource: string,
+  relTarget: string,
+  allowTsConfig: boolean,
+): boolean {
+  const code = statusCode.trim();
+
+  if (statusCode.includes("R") && rawPathPart.includes(" -> ")) {
+    const [fromRaw, toRaw] = rawPathPart.split(" -> ");
+    const fromPath = normalizeGitPath(fromRaw);
+    const toPath = normalizeGitPath(toRaw);
+    return fromPath === relSource && toPath === relTarget;
+  }
+
+  const filePath = normalizeGitPath(rawPathPart);
+
+  if (allowTsConfig && filePath === "tsconfig.json") {
+    return true;
+  }
+
+  if (filePath === relSource) {
+    return code === "D";
+  }
+
+  if (filePath === relTarget) {
+    return code === "??" || code === "A" || code === "AM";
+  }
+
+  return false;
+}
+
+async function checkDiffGuardrail(
+  absTarget: string,
+  relSource: string,
+  relTarget: string,
+  allowTsConfig: boolean,
+): Promise<GuardrailCheckResult> {
+  const statusRun = await spawnAsync("git", ["status", "--porcelain", "-uall"], absTarget);
+  if (statusRun.error || statusRun.status !== 0) {
+    const detail = [statusRun.stdout, statusRun.stderr].filter(Boolean).join("\n").trim();
+    return {
+      ok: false,
+      violations: ["<git status failed>"],
+      details: detail || statusRun.error?.message || "Failed to execute git status.",
+    };
+  }
+
+  const lines = statusRun.stdout
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\r$/, ""))
+    .filter((line) => line.length >= 4);
+
+  const violations: string[] = [];
+
+  for (const line of lines) {
+    const statusCode = line.slice(0, 2);
+    const rawPathPart = line.slice(3);
+    if (!isAllowedStatusEntry(statusCode, rawPathPart, relSource, relTarget, allowTsConfig)) {
+      violations.push(line);
+    }
+  }
+
+  if (violations.length > 0) {
+    return {
+      ok: false,
+      violations,
+      details: violations.join("\n"),
+    };
+  }
+
+  return { ok: true, violations: [] };
+}
+
+async function revertUnauthorizedChanges(absTarget: string, recreateTsConfig: boolean): Promise<void> {
+  await spawnAsync("git", ["reset", "--hard", "HEAD"], absTarget);
+  await spawnAsync("git", ["checkout", "--", "."], absTarget);
+  await spawnAsync("git", ["clean", "-fd"], absTarget);
+  if (recreateTsConfig) {
+    ensureGradualTsConfig(absTarget);
+  }
 }
 
 function buildInitialPrompt(relSource: string, relTarget: string): string {
@@ -126,7 +270,7 @@ function buildInitialPrompt(relSource: string, relTarget: string): string {
     `2. Delete the original "${relSource}" file after creating "${relTarget}".`,
     "3. Do NOT use `any`, `@ts-ignore`, or `@ts-expect-error`.",
     "4. Preserve exact runtime exports and behavior using standard named exports (`export function ...` / `export const ...`) so untouched CommonJS `.js` callers using `require(...)` continue working identically under `tsx`.",
-    "5. Do NOT modify any other files (do not touch `test.js`, `tsconfig.json`, or any other `.js` files).",
+    "5. Do NOT modify, create, or delete any other files (do not touch `test.js`, `tsconfig.json`, or any other `.js` files). Any unauthorized change will be automatically reverted.",
     "6. Do not run extra setup commands; simply write the converted file and delete the original.",
   ].join("\n");
 }
@@ -139,20 +283,21 @@ function buildRetryPrompt(relSource: string, relTarget: string, errorDetails: st
     errorDetails,
     "```",
     "Requirements:",
-    `1. Fix ONLY "${relTarget}" (and delete "${relSource}" if it still exists).`,
+    `1. Fix ONLY "${relTarget}" (and ensure "${relSource}" is deleted; if the guardrail reverted the working tree, recreate "${relTarget}" from "${relSource}" and delete "${relSource}").`,
     "2. Keep strict TypeScript types with NO `any`, `@ts-ignore`, or `@ts-expect-error`.",
     "3. Preserve exact runtime exports and behavior for CommonJS callers.",
-    "4. Do NOT modify `test.js`, `tsconfig.json`, or any other files.",
+    "4. Do NOT modify, create, or delete `test.js`, `tsconfig.json`, or any other files — any unauthorized file changes will be automatically reverted by the guardrail.",
   ].join("\n");
 }
 
-export function migrateFile(
+export async function migrateFile(
   targetPath: string,
   relativeFile: string,
   maxRetries = 3,
-): MigrationResult {
+): Promise<MigrationResult> {
   const absTarget = path.resolve(targetPath);
   const relSource = relativeFile.replace(/\\/g, "/").replace(/^\.\//, "");
+  const prefix = `[${relSource}]`;
 
   if (!/\.jsx?$/i.test(relSource)) {
     throw new Error(`Expected a .js or .jsx file path, got: ${relativeFile}`);
@@ -166,13 +311,15 @@ export function migrateFile(
     throw new Error(`Source file not found: ${absSource}`);
   }
 
-  ensureGradualTsConfig(absTarget);
-
+  const createdTsConfig = ensureGradualTsConfig(absTarget);
+  const isGitRepo = fs.existsSync(path.join(absTarget, ".git"));
   const agyBin = resolveAgyBinary();
-  console.log(`[Migrator] Target project: ${absTarget}`);
-  console.log(`[Migrator] Migrating: ${relSource} -> ${relTarget}`);
-  console.log(`[Migrator] Using agy binary: ${agyBin}`);
-  console.log(`[Migrator] Flags: ${AGY_HEADLESS_FLAGS.join(" ")} -p <prompt>`);
+
+  console.log(`${prefix} Target project: ${absTarget}`);
+  console.log(`${prefix} Migrating: ${relSource} -> ${relTarget}`);
+  console.log(`${prefix} Using agy binary: ${agyBin}`);
+  console.log(`${prefix} Flags: ${AGY_HEADLESS_FLAGS.join(" ")} -p <prompt>`);
+  console.log(`${prefix} Diff guardrail: ${isGitRepo ? "enabled" : "disabled (not a git repo root)"}`);
 
   const totalAttempts = maxRetries + 1;
   let lastError: string | undefined;
@@ -183,42 +330,52 @@ export function migrateFile(
         ? buildInitialPrompt(relSource, relTarget)
         : buildRetryPrompt(relSource, relTarget, lastError ?? "Unknown verification failure.");
 
-    console.log(`\n[Attempt ${attempt}/${totalAttempts}] Running agy...`);
-    const agyRun = spawnSync(agyBin, [...AGY_HEADLESS_FLAGS, "-p", prompt], {
-      cwd: absTarget,
-      encoding: "utf-8",
-      maxBuffer: 10 * 1024 * 1024,
-    });
+    console.log(`\n${prefix} [Attempt ${attempt}/${totalAttempts}] Running agy...`);
+    const agyRun = await spawnAsync(agyBin, [...AGY_HEADLESS_FLAGS, "-p", prompt], absTarget);
 
     if (agyRun.error || agyRun.status !== 0) {
       const agyOutput = [agyRun.stdout, agyRun.stderr].filter(Boolean).join("\n").trim();
       lastError = `[agy] ${agyOutput || agyRun.error?.message || `Exited with code ${agyRun.status}`}`;
-      console.error(`[Attempt ${attempt}/${totalAttempts}] agy execution FAILED:\n${lastError}`);
+      console.error(`${prefix} [Attempt ${attempt}/${totalAttempts}] agy execution FAILED:\n${lastError}`);
+      if (isGitRepo) {
+        await revertUnauthorizedChanges(absTarget, createdTsConfig);
+      }
       continue;
     }
 
-    const agyText = (agyRun.stdout ?? "").trim();
+    const agyText = agyRun.stdout.trim();
     if (agyText) {
-      console.log(`[Attempt ${attempt}/${totalAttempts}] agy output:\n${agyText}`);
+      console.log(`${prefix} [Attempt ${attempt}/${totalAttempts}] agy output:\n${agyText}`);
+    }
+
+    if (isGitRepo) {
+      const guardrail = await checkDiffGuardrail(absTarget, relSource, relTarget, createdTsConfig);
+      if (!guardrail.ok) {
+        await revertUnauthorizedChanges(absTarget, createdTsConfig);
+        lastError = `[guardrail] Unauthorized file changes detected and reverted:\n${guardrail.details ?? guardrail.violations.join("\n")}`;
+        console.error(`${prefix} [Attempt ${attempt}/${totalAttempts}] ${lastError}`);
+        continue;
+      }
+      console.log(`${prefix} [Attempt ${attempt}/${totalAttempts}] Diff guardrail PASSED.`);
     }
 
     if (!fs.existsSync(absTargetFile)) {
       lastError = `[file] Expected converted file "${relTarget}" was not created.`;
-      console.error(`[Attempt ${attempt}/${totalAttempts}] ${lastError}`);
+      console.error(`${prefix} [Attempt ${attempt}/${totalAttempts}] ${lastError}`);
       continue;
     }
 
     if (fs.existsSync(absSource)) {
       lastError = `[file] Original file "${relSource}" still exists and must be removed.`;
-      console.error(`[Attempt ${attempt}/${totalAttempts}] ${lastError}`);
+      console.error(`${prefix} [Attempt ${attempt}/${totalAttempts}] ${lastError}`);
       continue;
     }
 
-    console.log(`[Attempt ${attempt}/${totalAttempts}] Running verification (tsc + tests)...`);
-    const verification = verifyProject(absTarget);
+    console.log(`${prefix} [Attempt ${attempt}/${totalAttempts}] Running verification (tsc + tests)...`);
+    const verification = await verifyProject(absTarget);
 
     if (verification.passed) {
-      console.log(`[Attempt ${attempt}/${totalAttempts}] Verification PASSED (tsc + tests).`);
+      console.log(`${prefix} [Attempt ${attempt}/${totalAttempts}] Verification PASSED (tsc + tests).`);
       if (verification.output) {
         console.log(verification.output);
       }
@@ -231,7 +388,7 @@ export function migrateFile(
 
     lastError = `[${verification.stage}] ${verification.output}`;
     console.error(
-      `[Attempt ${attempt}/${totalAttempts}] Verification FAILED at stage "${verification.stage}":\n${verification.output}`,
+      `${prefix} [Attempt ${attempt}/${totalAttempts}] Verification FAILED at stage "${verification.stage}":\n${verification.output}`,
     );
   }
 

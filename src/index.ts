@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { migrateFile } from "./migrator";
+import { migrateProject } from "./orchestrator";
 import { scanProject } from "./scanner";
 
 const program = new Command();
@@ -51,26 +52,46 @@ program
 
 program
   .command("migrate <targetPath>")
-  .requiredOption("-f, --file <relativeFile>", "Relative path to the .js/.jsx file to migrate")
-  .action((targetPath: string, options: { file: string }) => {
+  .option("-f, --file <relativeFile>", "Relative path to a single .js/.jsx file to migrate")
+  .option("-c, --concurrency <n>", "Max parallel workers per wave", "3")
+  .option("-r, --retries <n>", "Max self-healing retries per file", "3")
+  .action(async (targetPath: string, options: { file?: string; concurrency: string; retries: string }) => {
     try {
-      const result = migrateFile(targetPath, options.file);
-      console.log("");
-      console.log("Migration Summary:");
-      console.log(`  Target File: ${result.targetFile}`);
-      console.log(`  Success: ${result.success}`);
-      console.log(`  Attempts: ${result.attempts}`);
-      if (result.lastError) {
-        console.log(`  Last Error: ${result.lastError}`);
+      const concurrency = Number.parseInt(options.concurrency, 10);
+      const maxRetries = Number.parseInt(options.retries, 10);
+
+      if (Number.isNaN(concurrency) || concurrency < 1) {
+        throw new Error(`Invalid --concurrency value: ${options.concurrency}. Must be a positive integer.`);
       }
-      if (!result.success) {
+      if (Number.isNaN(maxRetries) || maxRetries < 0) {
+        throw new Error(`Invalid --retries value: ${options.retries}. Must be a non-negative integer.`);
+      }
+
+      if (options.file) {
+        const result = await migrateFile(targetPath, options.file, maxRetries);
+        console.log("");
+        console.log("Migration Summary:");
+        console.log(`  Target File: ${result.targetFile}`);
+        console.log(`  Success: ${result.success}`);
+        console.log(`  Attempts: ${result.attempts}`);
+        if (result.lastError) {
+          console.log(`  Last Error: ${result.lastError}`);
+        }
+        if (!result.success) {
+          process.exitCode = 1;
+        }
+        return;
+      }
+
+      const report = await migrateProject(targetPath, { concurrency, maxRetries });
+      if (report.failedFiles > 0) {
         process.exitCode = 1;
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`Error migrating file: ${message}`);
+      console.error(`Error migrating: ${message}`);
       process.exitCode = 1;
     }
   });
 
-program.parse(process.argv);
+void program.parseAsync(process.argv);
