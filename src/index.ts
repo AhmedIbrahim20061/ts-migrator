@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { migrateFile } from "./migrator";
 import { scanProject } from "./scanner";
 
 const program = new Command();
@@ -44,6 +45,30 @@ program
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Error scanning project: ${message}`);
+      process.exitCode = 1;
+    }
+  });
+
+program
+  .command("migrate <targetPath>")
+  .requiredOption("-f, --file <relativeFile>", "Relative path to the .js/.jsx file to migrate")
+  .action((targetPath: string, options: { file: string }) => {
+    try {
+      const result = migrateFile(targetPath, options.file);
+      console.log("");
+      console.log("Migration Summary:");
+      console.log(`  Target File: ${result.targetFile}`);
+      console.log(`  Success: ${result.success}`);
+      console.log(`  Attempts: ${result.attempts}`);
+      if (result.lastError) {
+        console.log(`  Last Error: ${result.lastError}`);
+      }
+      if (!result.success) {
+        process.exitCode = 1;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Error migrating file: ${message}`);
       process.exitCode = 1;
     }
   });
